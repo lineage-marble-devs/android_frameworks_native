@@ -49,6 +49,7 @@
 #include <com_android_graphics_libgui_flags.h>
 
 #include "AsyncWorker.h"
+#include "FeasTap.h"
 
 using namespace com::android::graphics::libgui;
 using namespace std::chrono_literals;
@@ -776,9 +777,32 @@ void BLASTBufferQueue::acquireAndReleaseBuffer() {
     mBufferItemConsumer->releaseBuffer(bufferItem, bufferItem.mFence);
 }
 
+void BLASTBufferQueue::notifyFeasFrame(const BufferItem& item, bool replaced) {
+#if __has_include(<linux/feas.h>)
+    auto& client = feas::FeasClient::instance();
+    uint32_t seq;
+    if (!client.isActiveForCurrentProcess(&seq)) return;
+
+    ui::Size requested, active;
+    {
+        UNIQUE_LOCK_WITH_ASSERTION(mMutex);
+        requested = mRequestedSize;
+        active = mSize;
+    }
+    ATRACE_NAME("FEAS::notifyFrame");
+    client.notifyFrame(mProducerId, requested, active, item,
+                       replaced ? feas::FrameEvent::Replaced : feas::FrameEvent::Available, seq);
+#else
+    (void)item;
+    (void)replaced;
+#endif
+}
+
 void BLASTBufferQueue::onFrameAvailable(const BufferItem& item) {
     std::function<void(SurfaceComposerClient::Transaction*)> prevCallback = nullptr;
     SurfaceComposerClient::Transaction* prevTransaction = nullptr;
+
+    notifyFeasFrame(item, /*replaced=*/false);
 
     {
         UNIQUE_LOCK_WITH_ASSERTION(mMutex);
@@ -871,6 +895,7 @@ void BLASTBufferQueue::onFrameAvailable(const BufferItem& item) {
 
 void BLASTBufferQueue::onFrameReplaced(const BufferItem& item) {
     ALOGV("[%s] onFrameReplaced framenumber=%" PRIu64, mName.c_str(), item.mFrameNumber);
+    notifyFeasFrame(item, /*replaced=*/true);
     // Do nothing since we are not storing unacquired buffer items locally.
 }
 
